@@ -742,6 +742,21 @@ async function main() {
         await page.evaluate(() => { window.alert = text => { window.alerted = text; }; window.menus['ボタンの色・保存の判定を確認'](); });
         assert.match(await page.evaluate(() => window.alerted), /ボタンを隠しています（「https:\/\/example\.com\/art\*」）/);
     }, { sites: { 'tm-copy-text-hidden-pages': ['https://example.com/art*'] } });
+    await test('Kindle のブラウザー版（設定の前方一致）では、一覧に入れなくてもボタンを隠す', async page => {
+        assert.equal(await isHidden(page), true);
+        await page.evaluate(() => { window.alert = text => { window.alerted = text; }; window.menus['ボタンの色・保存の判定を確認'](); });
+        assert.match(await page.evaluate(() => window.alerted), /「https:\/\/read\.amazon\.co\.jp\/」[\s\S]*HIDDEN_URL_PREFIXES/);
+        // メニューの一覧には出ない
+        await page.evaluate(() => { window.menus['ボタンを隠したページを一覧・解除'](); });
+        assert.match(await page.evaluate(() => window.alerted), /ボタンを隠したページはありません/);
+        // 隠しても Alt+Shift+C は使える
+        await clearClipboard(page);
+        await pressHotkey(page);
+        await page.waitForFunction(() => window.sent.length === 1);
+    }, { pageUrl: 'https://read.amazon.co.jp/manga/B000TEST01?ref_=kwl' });
+    await test('前方一致に当たらない Amazon のページ（www.amazon.co.jp）ではボタンを出す', async page => {
+        assert.equal(await isHidden(page), false);
+    }, { pageUrl: 'https://www.amazon.co.jp/dp/B000TEST01' });
     await browser.close();
 
     // GASのサービス境界をモック化し、認証・作成・再送・例外時ロック解放を確認する。

@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         ページ本文コピー v1.11.0
+// @name         ページ本文コピー v1.12.0
 // @namespace    local.hiro.tools
-// @version      1.11.0
-// @description  ページ本文や選択範囲をMarkdownでコピーし、設定済みならGoogle Driveにも保存する。届かなかった保存は控えて送り直す。成人向けのページは画像を除いて文章だけDriveに保存し、未成年を示す語があればコピーだけにする（ボタンの色が変わる）。X はポストのページだけ保存し、ポストが並ぶだけのページではボタンを隠す。指定したページでもボタンを隠す。
+// @version      1.12.0
+// @description  ページ本文や選択範囲をMarkdownでコピーし、設定済みならGoogle Driveにも保存する。届かなかった保存は控えて送り直す。成人向けのページは画像を除いて文章だけDriveに保存し、未成年を示す語があればコピーだけにする（ボタンの色が変わる）。X はポストのページだけ保存し、ポストが並ぶだけのページではボタンを隠す。指定したページ（Kindle のブラウザー版など）でもボタンを隠す。
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -43,6 +43,7 @@
  * ボタンを隠すページ
  *   - Tampermonkey のメニュー「このページでボタンを隠す」で足す。* で前方一致などにできる
  *   - 隠したページでも Alt+Shift+C は使える。外すのはメニュー「ボタンを隠したページを一覧・解除」
+ *   - 設定 HIDDEN_URL_PREFIXES の URL で始まるページ（Kindle のブラウザー版など）は、いつも隠す
  *
  * 外したとき
  *   - DevTools コンソールで window.__tmCopyText.dump() を実行すると、
@@ -244,6 +245,13 @@
     // ボタンを隠すページの一覧（Tampermonkey の保存領域。メニューで足す・外す）。
     // 値は URL の型の配列。* は任意の文字列（例: https://example.com/admin/*）
     const HIDDEN_PAGES_KEY = 'tm-copy-text-hidden-pages';
+
+    // この URL で始まるページでは、いつもボタンを隠す（メニューの一覧に入れなくてよい）。
+    // 大文字小文字は区別しない。足すときはこの配列に1行足す
+    const HIDDEN_URL_PREFIXES = [
+        'https://read.amazon.co.jp/',   // Kindle（ブラウザーで本・漫画を読むページ）
+        'https://read.amazon.com/'      // Kindle（米国のアカウント）
+    ];
 
     // 本文コンテナの候補（上から順に試す。狭いものが先）
     const BODY_SELECTORS = [
@@ -2521,8 +2529,23 @@
     }
 
 
-    // 今のページに当たる型。無ければ空文字
+    // 今のページが当たる、設定 HIDDEN_URL_PREFIXES の前方一致。無ければ空文字
+    function matchedHiddenPrefix() {
+
+        const url = pageUrlForMatch().toLowerCase();
+
+        return HIDDEN_URL_PREFIXES.find(prefix => url.startsWith(prefix.toLowerCase())) || '';
+    }
+
+
+    // 今のページに当たる型（設定の前方一致を先に見る）。無ければ空文字
     function matchedHiddenPattern() {
+
+        const prefix = matchedHiddenPrefix();
+
+        if (prefix) {
+            return prefix;
+        }
 
         const url = pageUrlForMatch();
 
@@ -3371,7 +3394,9 @@
             alert(
                 'このページではボタンを隠しています（「' + hiddenBy + '」）。\n' +
                 'Alt+Shift+C は使えます。\n\n' +
-                '外すときはメニュー「ボタンを隠したページを一覧・解除」から。'
+                (matchedHiddenPrefix()
+                    ? 'スクリプトの設定（HIDDEN_URL_PREFIXES）で、この URL で始まるページは隠しています。'
+                    : '外すときはメニュー「ボタンを隠したページを一覧・解除」から。')
             );
 
             return;
