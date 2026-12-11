@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         YouTube チャット高さ調整 v1.3.0
+// @name         YouTube チャット高さ調整 v1.3.1
 // @namespace    local.hiro.tools
-// @version      1.3.0
+// @version      1.3.1
 // @description  ウインドウが狭く、ライブチャットが映像の下に出る並びのとき、上の YouTube ロゴ・検索の帯を隠し、チャット上部の見出しとスーパーチャットの帯を細い帯1本（「上位チャット ∨」の切替と、強調ワード・非表示リストのボタンだけ）にし、映像とチャット欄のあいだの余白を詰め、チャット欄を画面に収まる高さまで縮める。映像・流れるチャット・入力欄（スーパーチャット等のボタンを含む）が、ページをスクロールしなくても一画面に入る。チャットが映像の横にある広い窓では何もしない
 // @match        https://www.youtube.com/*
 // @grant        none
@@ -323,7 +323,7 @@
             }
 `;
 
-        const stripOwners = ['.tm-ychl-open', '.tm-ychide-open']
+        const stripOwners = ['.tm-ychl-open', '.tm-ychide-open', '.tm-ychng-open']
             .concat(keepSelectors.map((sel) => sel.replace(/^yt-live-chat-header-renderer /, '')));
 
         style.textContent = `
