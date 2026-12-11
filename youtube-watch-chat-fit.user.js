@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         YouTube チャット高さ調整 v1.2.0
+// @name         YouTube チャット高さ調整 v1.3.0
 // @namespace    local.hiro.tools
-// @version      1.2.0
-// @description  ウインドウが狭く、ライブチャットが映像の下に出る並びのとき、上の YouTube ロゴ・検索の帯を隠し、チャット上部の見出しとスーパーチャットの帯を細い帯1本（強調ワード・非表示リストのボタンだけ）にし、映像とチャット欄のあいだの余白を詰め、チャット欄を画面に収まる高さまで縮める。映像・流れるチャット・入力欄（スーパーチャット等のボタンを含む）が、ページをスクロールしなくても一画面に入る。チャットが映像の横にある広い窓では何もしない
+// @version      1.3.0
+// @description  ウインドウが狭く、ライブチャットが映像の下に出る並びのとき、上の YouTube ロゴ・検索の帯を隠し、チャット上部の見出しとスーパーチャットの帯を細い帯1本（「上位チャット ∨」の切替と、強調ワード・非表示リストのボタンだけ）にし、映像とチャット欄のあいだの余白を詰め、チャット欄を画面に収まる高さまで縮める。映像・流れるチャット・入力欄（スーパーチャット等のボタンを含む）が、ページをスクロールしなくても一画面に入る。チャットが映像の横にある広い窓では何もしない
 // @match        https://www.youtube.com/*
 // @grant        none
 // @run-at       document-start
@@ -56,12 +56,27 @@
     const HIDE_MASTHEAD = true;
 
     // 縦並びのとき、チャット上部の見出し（「チャット ∨」「⋮」「×」）と
-    // スーパーチャットの帯を隠すか。隠すと「⋮」「×」と上位チャットの切替は使えない
+    // スーパーチャットの帯を隠すか。隠すと「⋮」「×」は使えない
     const COMPACT_CHAT_HEADER = true;
+
+    // 見出しを隠したとき、「上位チャット ∨」（上位チャット⇔すべてのチャットの切替）は
+    // 細い帯の左に残すか
+    const KEEP_CHAT_VIEW_SELECTOR = true;
 
     // 見出しを隠したとき、強調ワード・非表示リストのボタン用に残す細い帯の高さ（px）。
     // どちらのスクリプトも入っていなければ帯も消す
     const COMPACT_STRIP_HEIGHT = 40;
+
+    // 「上位チャット ∨」の切替を探すセレクタ（見出しの中で、新しい順に試す）
+    const viewSelectorSelectors = [
+        'yt-sort-filter-sub-menu-renderer',             // 現行
+        '#view-selector',                               // 入れ物の ID
+        'tp-yt-paper-menu-button',                      // 旧
+        'yt-dropdown-menu'                              // 旧
+    ];
+
+    // セレクタが当たらないときの最終手段: 見出しの中で、この文言を持つ小さな要素
+    const VIEW_SELECTOR_TEXT = /上位チャット|トップチャット|すべてのチャット|チャットのリプレイ|Top chat|Live chat/i;
 
     // 書き換えるスタイル
     const STYLE_PROPS = [
@@ -214,6 +229,9 @@
 
     const CHAT_STYLE_ID = 'tm-chat-fit-compact-style';
 
+    // 細い帯に残す「上位チャット ∨」の切替に付ける目印
+    const VIEW_SELECTOR_ATTR = 'data-tm-chat-view-selector';
+
     function injectPageStyle() {
         if (document.getElementById('tm-chat-fit-page-style')) {
             return;
@@ -290,21 +308,39 @@
         style.id = CHAT_STYLE_ID;
 
         // 見出しは消さずに中身だけ見えなくし、ボタン用の細い帯として残す。
-        // ボタンのスクリプトが無ければ帯ごと消す
+        // 「上位チャット ∨」の切替だけは見えるまま残す（visibility は子で戻せる）。
+        // 切替も、ボタンのスクリプトも無ければ帯ごと消す。
+        // 切替の選択肢（ドロップダウン）が帯で切れないよう overflow は切らない
+        const keepSelectors = KEEP_CHAT_VIEW_SELECTOR
+            ? viewSelectorSelectors
+                .map((sel) => `yt-live-chat-header-renderer ${sel}`)
+                .concat(`[${VIEW_SELECTOR_ATTR}]`)
+            : [];
+
+        const keepRule = keepSelectors.length === 0 ? '' : `
+            ${keepSelectors.map((sel) => `html[${CHAT_COMPACT_ATTR}] ${sel}`).join(',\n            ')} {
+                visibility: visible !important;
+            }
+`;
+
+        const stripOwners = ['.tm-ychl-open', '.tm-ychide-open']
+            .concat(keepSelectors.map((sel) => sel.replace(/^yt-live-chat-header-renderer /, '')));
+
         style.textContent = `
             html[${CHAT_COMPACT_ATTR}] yt-live-chat-header-renderer {
-                display: block !important;
+                display: flex !important;
+                align-items: center !important;
                 height: ${COMPACT_STRIP_HEIGHT}px !important;
                 min-height: 0 !important;
-                padding: 0 !important;
-                overflow: hidden !important;
+                padding: 0 4px !important;
+                overflow: visible !important;
             }
 
             html[${CHAT_COMPACT_ATTR}] yt-live-chat-header-renderer > * {
                 visibility: hidden !important;
             }
-
-            html[${CHAT_COMPACT_ATTR}]:not(:has(.tm-ychl-open, .tm-ychide-open)) yt-live-chat-header-renderer {
+${keepRule}
+            html[${CHAT_COMPACT_ATTR}]:not(:has(${stripOwners.join(', ')})) yt-live-chat-header-renderer {
                 display: none !important;
             }
 
@@ -329,6 +365,7 @@
 
         if (want) {
             injectChatStyle(doc);
+            markViewSelector(doc);
         }
 
         if (want === root.hasAttribute(CHAT_COMPACT_ATTR)) {
@@ -344,6 +381,85 @@
             // 何もしない（1秒ごとの見直しで追いつく）
         }
     }
+
+    // 「上位チャット ∨」の切替を探す。セレクタで見つかれば CSS だけで残るので何もしない。
+    // 見つからなければ、文言で探して目印を付ける（最終手段）
+    function findViewSelector(doc) {
+        const header = doc.querySelector('yt-live-chat-header-renderer');
+
+        if (!header) {
+            return { el: null, how: '見出しが無い' };
+        }
+
+        for (const sel of viewSelectorSelectors) {
+            const el = header.querySelector(sel);
+
+            if (el) {
+                return { el, how: sel };
+            }
+        }
+
+        const marked = header.querySelector(`[${VIEW_SELECTOR_ATTR}]`);
+
+        if (marked && VIEW_SELECTOR_TEXT.test(marked.textContent || '')) {
+            return { el: marked, how: '文言（目印済み）' };
+        }
+
+        // 文言を持つ要素のうち、いちばん内側のもの（見出し全体を残さないため）
+        let best = null;
+
+        for (const el of header.querySelectorAll('*')) {
+            if (VIEW_SELECTOR_TEXT.test(el.textContent || '')) {
+                best = el;
+            }
+        }
+
+        // 文字だけの要素なら、押せる親（button 等）まで上がる
+        if (best) {
+            const clickable = best.closest('button, [role="button"], a');
+
+            if (clickable && header.contains(clickable)) {
+                best = clickable;
+            }
+
+            // 選択肢の箱は押すボタンの隣にあることが多いので、
+            // 「⋮」「×」など他のボタンを含まないところまで親へ上がる
+            const isOtherButton = (btn) => !best.contains(btn);
+
+            while (best.parentElement && best.parentElement !== header) {
+                const buttons = best.parentElement.querySelectorAll('button, [role="button"], a, yt-icon-button, yt-button-renderer');
+
+                if (Array.from(buttons).some(isOtherButton)) {
+                    break;
+                }
+
+                best = best.parentElement;
+            }
+        }
+
+        return best ? { el: best, how: '文言' } : { el: null, how: '見つからない' };
+    }
+
+    function markViewSelector(doc) {
+        if (!KEEP_CHAT_VIEW_SELECTOR) {
+            return;
+        }
+
+        const found = findViewSelector(doc);
+
+        lastViewSelector = found.how;
+
+        if (found.el && found.how === '文言') {
+            for (const old of doc.querySelectorAll(`[${VIEW_SELECTOR_ATTR}]`)) {
+                old.removeAttribute(VIEW_SELECTOR_ATTR);
+            }
+
+            found.el.setAttribute(VIEW_SELECTOR_ATTR, '');
+        }
+    }
+
+    // 診断用: 切替をどう見つけたか
+    let lastViewSelector = '未確認';
 
     // チャットの iframe が読み込み直されたら（配信の切替など）付け直す
     const watchedIframes = new WeakSet();
@@ -688,8 +804,13 @@
     window.__tmWatchChatFit = {
         dump() {
             update();
-            console.table([lastResult]);
-            return lastResult;
+
+            const report = Object.assign({}, lastResult, {
+                viewSelector: lastViewSelector
+            });
+
+            console.table([report]);
+            return report;
         },
         update
     };
