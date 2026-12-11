@@ -20,6 +20,7 @@ hirodiver 用の Tampermonkey ユーザースクリプト置き場。
 | `youtube-hide-chat-users.user.js` | [YouTube チャット非表示](docs/youtube-hide-chat-users.md) | www.youtube.com/live_chat |
 | `youtube-chat-highlight.user.js` | [YouTube チャット強調](docs/youtube-chat-highlight.md) | www.youtube.com/live_chat |
 | `youtube-chat-input-toggle.user.js` | [YouTube チャット入力欄切替](docs/youtube-chat-input-toggle.md) | www.youtube.com/live_chat |
+| `youtube-chat-paste-guard.user.js` | [YouTube 貼り付け確認](docs/youtube-chat-paste-guard.md) | www.youtube.com/live_chat |
 | `youtube-watch-chat-fit.user.js` | [YouTube チャット高さ調整](docs/youtube-watch-chat-fit.md) | www.youtube.com（再生ページ） |
 | `youtube-volume-boost.user.js` | [YouTube 音量ブースト](docs/youtube-volume-boost.md) | www.youtube.com |
 | `twitch-volume-boost.user.js` | [Twitch Volume Boost](docs/twitch-volume-boost.md) | www.twitch.tv |
@@ -66,6 +67,7 @@ Tampermonkey で以下の raw URL を開くとインストールできる（以�
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-hide-chat-users.user.js
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-chat-highlight.user.js
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-chat-input-toggle.user.js
+- https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-chat-paste-guard.user.js
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-watch-chat-fit.user.js
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/youtube-volume-boost.user.js
 - https://raw.githubusercontent.com/hirodiver/tampermonkey-scripts/main/twitch-volume-boost.user.js
