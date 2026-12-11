@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         YouTube 貼り付け確認 v1.0.0
+// @name         YouTube 貼り付け確認 v1.1.0
 // @namespace    local.hiro.tools
-// @version      1.0.0
-// @description  ライブチャットの入力欄への貼り付けを調べ、うっかり住所などを貼って送る事故を防ぐ。27 文字を超えるものは貼らずにクリップボードを丸ごと空にする。27 文字までで、ふつうの文字（かな・漢字・英字・数字）が混ざるものは貼る前に止め、中身を見せて「貼る／やめる」を聞く。絵文字・YouTube のスタンプ・記号と、「888」「wwww」のような同じ字の繰り返しだけなら、そのまま貼る（歌枠の弾幕はそのまま使える）
+// @version      1.1.0
+// @description  ライブチャットの入力欄への貼り付けを調べ、うっかり住所などを貼って送る事故を防ぐ。27 文字を超えるものは貼らずにクリップボードを丸ごと空にする。27 文字までで、ふつうの文字（かな・漢字・英字・数字）が混ざるものは貼る前に止め、中身を見せて「貼る／やめる」を聞く。絵文字・YouTube のスタンプ・記号と、「888」「wwww」「KPKP」のような5字までの並びの繰り返しだけなら、そのまま貼る（歌枠の弾幕はそのまま使える）
 // @match        https://www.youtube.com/live_chat*
 // @grant        none
 // @run-at       document-start
@@ -48,6 +48,11 @@
     // 一度「貼る」を選んだ文字は、このページを開いている間は聞かずに貼る。
     // 同じ弾幕を何度も貼る歌枠向け。覚えるのはメモリの中だけで、再読み込みで忘れる
     const REMEMBER_CONFIRMED = true;
+
+    // 同じ並びの繰り返しだけなら弾幕とみなして通す。その並びの最大の字数。
+    // 1 字（888・wwww）から、この字数（ありがとうありがとう）まで。
+    // 2 字以上の並びは 2 回以上繰り返したときだけ通す
+    const MAX_REPEAT_UNIT = 5;
 
     // 確認の枠に出す中身の長さ（文字数）
     const PREVIEW_LENGTH = 120;
@@ -139,14 +144,23 @@
             .split(' ')
             .filter((word) => word.length > 0);
 
-        // 同じ字の繰り返し（888・wwww・草）は弾幕の定番なので通す。
-        // 住所・名前・電話番号は、同じ字の繰り返しだけにはならない
-        const textWords = words.filter((word) => !isRepeatOfOneChar(word));
+        // 同じ並びの繰り返し（888・wwww・草・KPKP・ｵｲｵｲ）は弾幕の定番なので通す。
+        // 住所・名前・電話番号は、短い並びの繰り返しだけにはならない
+        const textWords = words.filter((word) => !isRepeatPattern(word));
 
         if (textWords.length === 0) {
             return {
                 safe: true,
-                reason: words.length > 0 ? '絵文字・記号と同じ字の繰り返しだけ' : '絵文字・スタンプ・記号だけ',
+                reason: words.length > 0 ? '絵文字・記号と繰り返しだけ' : '絵文字・スタンプ・記号だけ',
+                leftover: ''
+            };
+        }
+
+        // 空白や絵文字で区切った繰り返し（KP KP KP・ｵｲ🎉ｵｲ🎉）もつなげて見る
+        if (isRepeatPattern(textWords.join(''))) {
+            return {
+                safe: true,
+                reason: '区切った繰り返しだけ',
                 leftover: ''
             };
         }
@@ -173,10 +187,25 @@
         return Array.from(text).length;
     }
 
-    function isRepeatOfOneChar(word) {
+    /*
+     * 短い並びの繰り返しか。末尾が途中で切れていてもよい（KPKPK）。
+     *   1 字の並び … 何回でも（草 1 字も通す）
+     *   2 字以上   … 2 回以上の繰り返し
+     */
+    function isRepeatPattern(word) {
         const chars = Array.from(word);
 
-        return chars.every((ch) => ch === chars[0]);
+        for (let unit = 1; unit <= MAX_REPEAT_UNIT; unit++) {
+            if (unit > 1 && chars.length < unit * 2) {
+                break;
+            }
+
+            if (chars.every((ch, i) => ch === chars[i % unit])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ============================================================
