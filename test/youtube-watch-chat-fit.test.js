@@ -27,13 +27,29 @@ const CHAT_TOP_GAP = 32;   // 映像とチャット枠のあいだ（チャッ�
 const NATURAL = 900;       // YouTube が付けるチャット枠の高さ
 const STRIP = 40;          // 見出しを細くしたときの帯の高さ
 
+// 見出しの「上位チャット ∨」の切替。
+//   'current' … 現行の yt-sort-filter-sub-menu-renderer
+//   'text'    … タグも ID も知らないもの（文言で探す最終手段の確認用）
+//   'none'    … 切替が無い
+const SWITCHERS = {
+    current: `<div id="primary-content"><span id="view-selector"><yt-sort-filter-sub-menu-renderer style="position:relative;display:inline-block;">
+<button id="switch" onclick="document.getElementById('switch-menu').hidden=!document.getElementById('switch-menu').hidden">上位チャット ∨</button>
+<div id="switch-menu" hidden style="position:absolute;top:100%;left:0;width:200px;height:120px;background:#fff;z-index:5;"><div>上位チャット</div><div>すべてのチャット</div></div>
+</yt-sort-filter-sub-menu-renderer></span></div>`,
+    text: `<div class="x-head"><x-picker style="position:relative;display:inline-block;"><div class="x-btn" role="button" id="switch"
+ onclick="document.getElementById('switch-menu').hidden=!document.getElementById('switch-menu').hidden"><span>上位チャット</span> ∨</div>
+<div id="switch-menu" hidden style="position:absolute;top:100%;left:0;width:200px;height:120px;background:#fff;z-index:5;"><div>すべて</div></div>
+</x-picker></div>`,
+    none: '<span>チャット</span>'
+};
+
 // iframe の中（見出し・スーパーチャットの帯・流れるチャット・一番下の入力欄）
-const CHAT_HTML = `<!doctype html><html><meta charset="utf-8"><body style="margin:0;height:100vh;display:flex;flex-direction:column;">
+const chatHtml = (switcher) => `<!doctype html><html><meta charset="utf-8"><body style="margin:0;height:100vh;display:flex;flex-direction:column;">
 <style>
   yt-live-chat-header-renderer { display: flex; height: 62px; align-items: center; }
   yt-live-chat-ticker-renderer { display: block; height: 72px; }
 </style>
-<yt-live-chat-header-renderer><span>チャット ∨</span><button>⋮</button><button>×</button></yt-live-chat-header-renderer>
+<yt-live-chat-header-renderer>${SWITCHERS[switcher]}<button id="overflow">⋮</button><button>×</button></yt-live-chat-header-renderer>
 <div id="ticker"><yt-live-chat-ticker-renderer>@配信者のスーパーチャット</yt-live-chat-ticker-renderer></div>
 <div style="flex:1;overflow:auto;">${'<div>コメント</div>'.repeat(80)}</div>
 <div id="input" style="height:64px;background:#eee;">チャット... ¥ ♡</div>
@@ -92,7 +108,7 @@ async function openPage(browser, options) {
 
     await page.route('https://www.youtube.com/**', (route) => route.fulfill({
         contentType: 'text/html; charset=utf-8',
-        body: route.request().url().includes('live_chat') ? CHAT_HTML : pageHtml(options)
+        body: route.request().url().includes('live_chat') ? chatHtml(options.switcher || 'current') : pageHtml(options)
     }));
 
     await page.goto('https://www.youtube.com/watch?v=abc');
@@ -148,7 +164,13 @@ async function chatTop(page) {
 
             const r = el.getBoundingClientRect();
 
-            return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) };
+            return {
+                top: Math.round(r.top),
+                bottom: Math.round(r.bottom),
+                left: Math.round(r.left),
+                right: Math.round(r.right),
+                height: Math.round(r.height)
+            };
         };
 
         return {
@@ -156,9 +178,36 @@ async function chatTop(page) {
             ticker: rectOf('yt-live-chat-ticker-renderer'),
             highlightBtn: rectOf('.tm-ychl-open'),
             hideBtn: rectOf('.tm-ychide-open'),
-            menuVisible: getComputedStyle(document.querySelector('yt-live-chat-header-renderer button')).visibility !== 'hidden'
+            switchBtn: rectOf('#switch'),
+            switchVisible: !!document.getElementById('switch') && getComputedStyle(document.getElementById('switch')).visibility !== 'hidden',
+            menuVisible: getComputedStyle(document.getElementById('overflow')).visibility !== 'hidden'
         };
     });
+}
+
+// 切替を本当にクリックし、選択肢の帯より下の部分が一番手前に出ているか
+async function clickSwitch(page) {
+    const frame = chatFrame(page);
+
+    await frame.click('#switch');
+
+    const ok = await frame.evaluate(() => {
+        const menu = document.getElementById('switch-menu');
+
+        if (menu.hidden) {
+            return false;
+        }
+
+        const r = menu.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + 10, r.bottom - 10);
+
+        return !!hit && menu.contains(hit);
+    });
+
+    // 閉じておく
+    await frame.click('#switch');
+
+    return ok;
 }
 
 // 入力欄（iframe の中の一番下）が画面内にあるか
@@ -195,6 +244,13 @@ async function inputBottom(page) {
         check('非表示リストのボタンが細い帯の中',
             inner.hideBtn && inner.hideBtn.top >= 0 && inner.hideBtn.bottom <= STRIP,
             JSON.stringify(inner.hideBtn));
+        check('「上位チャット ∨」の切替は見えるまま残る', inner.switchVisible, JSON.stringify(inner.switchBtn));
+        check('切替が細い帯の中', inner.switchBtn && inner.switchBtn.top >= 0 && inner.switchBtn.bottom <= STRIP,
+            JSON.stringify(inner.switchBtn));
+        check('切替が強調・非表示のボタンと重ならない',
+            inner.switchBtn && inner.highlightBtn && inner.switchBtn.right <= inner.highlightBtn.left,
+            JSON.stringify({ sw: inner.switchBtn, hl: inner.highlightBtn }));
+        check('切替を押すと選択肢が出て、帯で切れずに押せる', await clickSwitch(page), '');
 
         // 2. 映像が大きくなったら（シアターモード等）計算し直す
         await page.evaluate(() => {
@@ -270,14 +326,43 @@ async function inputBottom(page) {
         await page.close();
     }
 
-    // 7. ボタンのスクリプトが無いときは、細い帯も消す
+    // 7. ボタンのスクリプトが無くても、切替があれば細い帯は残す
     {
         const page = await openPage(browser, { buttons: false });
         const inner = await chatTop(page);
         const box = await chatBox(page);
 
-        check('ボタンが無ければ見出しは帯ごと消える', inner.header.height === 0, JSON.stringify(inner.header));
+        check('ボタンが無くても切替があれば細い帯は残る', inner.header.height === STRIP && inner.switchVisible,
+            JSON.stringify(inner.header));
         check('ボタンが無くても入力欄までの高さは収まる', box.viewport - box.bottom === 8, JSON.stringify(box));
+
+        await page.close();
+    }
+
+    // 7b. 切替もボタンのスクリプトも無ければ、細い帯も消す
+    {
+        const page = await openPage(browser, { buttons: false, switcher: 'none' });
+        const inner = await chatTop(page);
+        const box = await chatBox(page);
+
+        check('切替もボタンも無ければ見出しは帯ごと消える', inner.header.height === 0, JSON.stringify(inner.header));
+        check('そのときも入力欄までの高さは収まる', box.viewport - box.bottom === 8, JSON.stringify(box));
+
+        await page.close();
+    }
+
+    // 7c. 切替のタグ・ID が変わっても、文言で見つけて残す
+    {
+        const page = await openPage(browser, { switcher: 'text' });
+        const inner = await chatTop(page);
+        const dump = await page.evaluate(() => window.__tmWatchChatFit.dump());
+
+        check('タグが変わっても文言で切替を残す', inner.switchVisible && inner.switchBtn.bottom <= STRIP,
+            JSON.stringify(inner.switchBtn));
+        check('文言で見つけた切替も押せる', await clickSwitch(page), '');
+        check('見出しの「⋮」はそのときも見えない', !inner.menuVisible);
+        check('dump() に切替の見つけ方が出る', dump.viewSelector === '文言' || dump.viewSelector === '文言（目印済み）',
+            dump.viewSelector);
 
         await page.close();
     }
