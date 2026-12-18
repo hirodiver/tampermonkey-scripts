@@ -3,6 +3,7 @@
 // 本文の画像は、ここから取りに行って Drive に保存する（外部URLへの接続の権限を使う）。
 // 成人向けのサイトの画像は保存しない。Cloudflare の家族向け DNS に問い合わせて判定し、
 // 判定できないときも保存しない（スクリプト側は、あとで送り直す）。
+// PDF を開いているページでは、スクリプトが PDF そのもの（pdf: base64）を送ってくる。.pdf として保存する。
 // 成人向けのページは、スクリプトが「文章だけ」（textOnly）で送ってきたときだけ本文を保存する。
 // そのときも、未成年を示す語がある本文は保存しない（スクリプト側はコピーだけにする）。
 const ARCHIVE_FOLDER_ID = '1WFV1mV24vc2ZwXxBhS2EjhKMhgiRNVRl';
@@ -61,6 +62,12 @@ const MINOR_WORDS = new RegExp(
     ].join('|'),
     'i'
 );
+// PDF 1つの上限（バイト）。ページ本文コピーの PDF_MAX_BYTES と同じ。
+// PDF はスクリプトが読んで base64 で送ってくる（ここから取りに行かない。ログインが要る PDF もあるため）
+const PDF_MAX_BYTES = 20 * 1024 * 1024;
+// 送信データ全体の上限（文字数）。PDF のないときは 4,000,000 文字まで
+const POST_MAX_CHARS = 4000000;
+const PDF_POST_MAX_CHARS = Math.ceil(PDF_MAX_BYTES / 3) * 4 + POST_MAX_CHARS;
 // 画像のリダイレクトをたどる回数の上限（行き先のサイトも1回ずつ確かめる）
 const IMAGE_REDIRECT_MAX = 3;
 
@@ -120,11 +127,19 @@ function doPost(event) {
     let lock = null;
 
     try {
-        if (!event || !event.postData || event.postData.contents.length > 4000000) {
-            return archiveResponse({ ok: false, message: '送信データが不正です' });
+        if (!event || !event.postData || event.postData.contents.length > PDF_POST_MAX_CHARS) {
+            return archiveResponse({ ok: false, message: '送信データが不正です（PDFは20MBまでです）' });
         }
 
         const input = JSON.parse(event.postData.contents);
+
+        // 大きな送信を受け付けるのは PDF のときだけ
+        if (
+            !input ||
+            (input.pdf === undefined && event.postData.contents.length > POST_MAX_CHARS)
+        ) {
+            return archiveResponse({ ok: false, message: '送信データが不正です' });
+        }
         const token = PropertiesService.getScriptProperties().getProperty('ARCHIVE_TOKEN');
 
         if (!input || !token || input.token !== token) {
@@ -145,7 +160,8 @@ function doPost(event) {
             !Number.isFinite(Date.parse(input.capturedAt)) ||
             !validImageList(input.images) ||
             (input.textOnly !== undefined && typeof input.textOnly !== 'boolean') ||
-            (input.textOnly === true && Array.isArray(input.images) && input.images.length > 0)
+            (input.textOnly === true && Array.isArray(input.images) && input.images.length > 0) ||
+            !validPdf(input)
         ) {
             return archiveResponse({ ok: false, message: '本文・タイトル・送信IDが不正です' });
         }
@@ -185,7 +201,7 @@ function doPost(event) {
             'yyyyMMdd_HHmmssSSS'
         );
         // 同時刻・同名の記事も区別し、同じ送信の再試行は同じ名前になる
-        const name = stamp + '_' + title + '_' + input.requestId + '.md';
+        const name = stamp + '_' + title + '_' + input.requestId + (input.pdf !== undefined ? '.pdf' : '.md');
 
         lock = LockService.getScriptLock();
         if (!lock.tryLock(10000)) {
@@ -193,6 +209,10 @@ function doPost(event) {
         }
 
         const folder = DriveApp.getFolderById(ARCHIVE_FOLDER_ID);
+
+        if (input.pdf !== undefined) {
+            return archiveResponse(savePdf(folder, name, input));
+        }
         const matches = folder.getFilesByName(name);
         let file;
         let stored = '';
@@ -238,6 +258,60 @@ function doPost(event) {
             lock.releaseLock();
         }
     }
+}
+
+
+// ============================================================
+// PDF
+// ============================================================
+
+// PDF は省略可。あるときは base64 の文字列で、文章だけ・画像の一覧とは一緒にしない
+function validPdf(input) {
+
+    if (input.pdf === undefined) {
+        return true;
+    }
+
+    return (
+        typeof input.pdf === 'string' &&
+        input.pdf.length > 0 &&
+        input.pdf.length <= Math.ceil(PDF_MAX_BYTES / 3) * 4 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(input.pdf) &&
+        input.textOnly !== true &&
+        !(Array.isArray(input.images) && input.images.length > 0)
+    );
+}
+
+
+// PDF を保存する。同じ送信（同じ名前）の送り直しは、保存済みのファイルを返す
+function savePdf(folder, name, input) {
+
+    const matches = folder.getFilesByName(name);
+
+    if (matches.hasNext()) {
+        const existing = matches.next();
+        return { ok: true, pdf: true, fileId: existing.getId(), name: existing.getName(), url: existing.getUrl() };
+    }
+
+    const bytes = Utilities.base64Decode(input.pdf);
+
+    if (bytes.length > PDF_MAX_BYTES) {
+        return { ok: false, message: 'PDFが不正です（20MBを超えています）' };
+    }
+
+    // 先頭1KBのどこかに「%PDF-」がある
+    const head = bytes.slice(0, 1024).map(byte => String.fromCharCode(byte & 255)).join('');
+
+    if (head.indexOf('%PDF-') < 0) {
+        return { ok: false, message: 'PDFが不正です（中身がPDFではありません）' };
+    }
+
+    const file = folder.createFile(Utilities.newBlob(bytes, 'application/pdf', name));
+
+    // 元のURLと題名は、ファイルの説明に残す（Drive の「詳細」で見られる）
+    file.setDescription(input.markdown.slice(0, 4000));
+
+    return { ok: true, pdf: true, fileId: file.getId(), name: file.getName(), url: file.getUrl() };
 }
 
 
