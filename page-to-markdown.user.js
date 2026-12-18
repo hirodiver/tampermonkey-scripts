@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         ページ本文コピー v1.12.0
+// @name         ページ本文コピー v1.13.0
 // @namespace    local.hiro.tools
-// @version      1.12.0
-// @description  ページ本文や選択範囲をMarkdownでコピーし、設定済みならGoogle Driveにも保存する。届かなかった保存は控えて送り直す。成人向けのページは画像を除いて文章だけDriveに保存し、未成年を示す語があればコピーだけにする（ボタンの色が変わる）。X はポストのページだけ保存し、ポストが並ぶだけのページではボタンを隠す。指定したページ（Kindle のブラウザー版など）でもボタンを隠す。
+// @version      1.13.0
+// @description  ページ本文や選択範囲をMarkdownでコピーし、設定済みならGoogle Driveにも保存する。届かなかった保存は控えて送り直す。成人向けのページは画像を除いて文章だけDriveに保存し、未成年を示す語があればコピーだけにする（ボタンの色が変わる）。X はポストのページだけ保存し、ポストが並ぶだけのページではボタンを隠す。指定したページ（Kindle のブラウザー版など）でもボタンを隠す。Chrome で PDF を開いているときは、PDF そのものを Drive に保存する。
 // @match        *://*/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -28,6 +28,12 @@
  *   - 選択していなければ、本文を自動判定してコピー
  *   - X のポストページは専用処理（URL の status ID と一致するポストだけを、
  *     投稿者・投稿日時・本文・反応数に整えてコピー）
+ *
+ * PDF（Chrome で PDF を開いているページ）
+ *   - ボタンを押すと、PDF そのものを Drive の「参考記事アーカイブ」に .pdf で保存する
+ *   - クリップボードには、題名・URL・取得日時だけ入れる（PDF の文字はページから読めない）
+ *   - 送り終わるまでページを開いておく（PDF は大きいので控えを取らず、失敗したら押し直す）
+ *   - 20MB まで。成人向けと判定したサイトの PDF は送らない
  *
  * Drive保存が届かなかったとき
  *   - 送る前に控えを取り、届いたと確認できたら消す。押したらすぐ移動してよい
@@ -113,6 +119,16 @@
 
     // 画像があるときの保存の待ち時間（受け口が画像を取りに行くぶん長くする）
     const DRIVE_IMAGE_TIMEOUT_MS = 90000;
+
+    // Chrome などで PDF を開いているページでは、ボタンで PDF そのものを Drive に保存する
+    // （クリップボードには題名・URL・取得日時だけ入れる。PDF の文字はページから読めないため）
+    const SAVE_PDF = true;
+
+    // PDF 1つの上限（バイト）。受け口の PDF_MAX_BYTES と同じにする
+    const PDF_MAX_BYTES = 20 * 1024 * 1024;
+
+    // PDF を送るときの待ち時間（大きいファイルを送るぶん長くする）
+    const DRIVE_PDF_TIMEOUT_MS = 180000;
 
     // 成人向けと判定したサイト（自動・手動）。{ ドメイン: { reason, at } }
     const SITE_BLOCK_KEY = 'tm-copy-text-blocked-sites';
@@ -3681,6 +3697,27 @@
             payload.images = images;
         }
 
+        const data = await postToReceiver(
+            config,
+            payload,
+            images.length ? DRIVE_IMAGE_TIMEOUT_MS : DRIVE_TIMEOUT_MS
+        );
+
+        // 送る直前に文章だけにしたか（押したときは成人向けと分かっていなかった）
+        return {
+            ...data,
+            textOnly: Boolean(upload.textOnly),
+            becameTextOnly: Boolean(upload.textOnly && !original.textOnly)
+        };
+    }
+
+
+    /*
+     * 受け口へ送る。保存できたら受け口の答えを返し、断られたら理由つきで失敗にする。
+     * 本文・PDF のどちらの保存でも使う
+     */
+    function postToReceiver(config, payload, timeout) {
+
         return new Promise((resolve, reject) => {
 
             GM_xmlhttpRequest({
@@ -3689,7 +3726,7 @@
                 anonymous: true,
                 headers: { 'Content-Type': 'application/json' },
                 data: JSON.stringify(payload),
-                timeout: images.length ? DRIVE_IMAGE_TIMEOUT_MS : DRIVE_TIMEOUT_MS,
+                timeout,
                 onload(response) {
 
                     let data = null;
@@ -3707,13 +3744,7 @@
                         typeof data === 'object';
 
                     if (answered && data.ok && data.fileId) {
-
-                        // 送る直前に文章だけにしたか（押したときは成人向けと分かっていなかった）
-                        resolve({
-                            ...data,
-                            textOnly: Boolean(upload.textOnly),
-                            becameTextOnly: Boolean(upload.textOnly && !original.textOnly)
-                        });
+                        resolve(data);
                         return;
                     }
 
@@ -3777,6 +3808,295 @@
         }
 
         return error;
+    }
+
+
+    // ============================================================
+    // PDF のページ（Chrome の PDF ビューアーなど）
+    // ============================================================
+
+    // 同じ PDF を押し直したときは、同じ送信ID・日時で送る（受け口で二重に保存しない）
+    let lastPdfUpload = null;
+
+
+    /*
+     * PDF を開いているページか。
+     * Chrome は PDF を、本体が <embed type="application/pdf"> 1つだけのページとして開く。
+     * PDF の中身（文字）はこのページの DOM には無い
+     */
+    function isPdfPage() {
+
+        if (String(document.contentType || '').toLowerCase() === 'application/pdf') {
+            return true;
+        }
+
+        const body = document.body;
+
+        if (!body) {
+            return false;
+        }
+
+        const children =
+            Array.from(body.children)
+                .filter(el => el.id !== HOST_ID && !/^(SCRIPT|STYLE|LINK)$/.test(el.tagName));
+
+        return (
+            children.length === 1 &&
+            /^(EMBED|OBJECT)$/.test(children[0].tagName) &&
+            String(children[0].getAttribute('type') || '').toLowerCase() === 'application/pdf'
+        );
+    }
+
+
+    // URL の最後の部分（ファイル名）。取れなければ空文字
+    function pdfFileName(url) {
+
+        try {
+
+            const last =
+                new URL(url).pathname
+                    .split('/')
+                    .filter(Boolean)
+                    .pop() || '';
+
+            return decodeURIComponent(last);
+
+        } catch (error) {
+            return '';
+        }
+    }
+
+
+    // 題名。Chrome は PDF の題名（無ければファイル名）をタブの題名にする
+    function pdfTitle(url) {
+
+        return (
+            (document.title || '').trim() ||
+            pdfFileName(url) ||
+            location.hostname ||
+            'タイトル不明'
+        ).slice(0, 300);
+    }
+
+
+    function formatBytes(bytes) {
+
+        return bytes >= 1024 * 1024
+            ? (bytes / 1024 / 1024).toFixed(1) + 'MB'
+            : Math.max(1, Math.round(bytes / 1024)) + 'KB';
+    }
+
+
+    /*
+     * 開いている PDF を読み直す。同じサイトの URL なので、ログインが要る PDF も読める
+     * （ブラウザのキャッシュがあれば使う）
+     */
+    async function readPdfBytes(url) {
+
+        let response;
+
+        try {
+            response = await fetch(url, { credentials: 'include', cache: 'force-cache' });
+        } catch (error) {
+            throw new Error('PDFを読み込めませんでした（' + (error && error.message || '通信エラー') + '）');
+        }
+
+        if (!response.ok) {
+            throw new Error('PDFを読み込めませんでした（応答 ' + response.status + '）');
+        }
+
+        const declared = Number(response.headers.get('content-length')) || 0;
+
+        if (declared > PDF_MAX_BYTES) {
+            throw new Error('PDFが大きすぎます（' + formatBytes(declared) + '。上限 ' + formatBytes(PDF_MAX_BYTES) + '）');
+        }
+
+        const bytes = new Uint8Array(await response.arrayBuffer());
+
+        if (bytes.length > PDF_MAX_BYTES) {
+            throw new Error('PDFが大きすぎます（' + formatBytes(bytes.length) + '。上限 ' + formatBytes(PDF_MAX_BYTES) + '）');
+        }
+
+        // 先頭1KBのどこかに「%PDF-」がある（ログイン画面の HTML などを PDF として送らない）
+        const head =
+            String.fromCharCode.apply(null, bytes.subarray(0, 1024));
+
+        if (!head.includes('%PDF-')) {
+            throw new Error('読み込んだものがPDFではありませんでした（ログインが切れているかもしれません）');
+        }
+
+        return bytes;
+    }
+
+
+    function toBase64(bytes) {
+
+        // 一度に変換すると引数が多すぎて落ちるので、区切って文字列にする
+        const CHUNK = 0x8000;
+        const parts = [];
+
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+            parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+        }
+
+        return btoa(parts.join(''));
+    }
+
+
+    function preparePdfUpload(url) {
+
+        if (!lastPdfUpload || lastPdfUpload.url !== url) {
+
+            const capturedAt = new Date();
+
+            lastPdfUpload = {
+                requestId: createRequestId(),
+                capturedAt: capturedAt.toISOString(),
+                capturedLabel: formatNow(),
+                url
+            };
+        }
+
+        const title = pdfTitle(url);
+        const fileName = pdfFileName(url);
+
+        // クリップボードと、受け口の確かめ用に送る文面
+        const header = [
+            '# ' + title,
+            '',
+            '- URL: ' + url,
+            ...(fileName && fileName !== title ? ['- ファイル: ' + fileName] : []),
+            '- 取得日時: ' + lastPdfUpload.capturedLabel,
+            '- 種類: PDF'
+        ].join('\n');
+
+        return { ...lastPdfUpload, title, header };
+    }
+
+
+    /*
+     * PDF のページでボタンを押したとき。
+     * クリップボードに題名・URL を入れ、Drive の設定があれば PDF そのものを保存する。
+     * 控え（送り直し）は取らない。PDF は大きく、拡張機能の保存領域に入りきらないため
+     */
+    async function savePdfPage() {
+
+        if (saving) {
+            showToast('Driveへ保存中です');
+            return;
+        }
+
+        const url = location.href;
+        const upload = preparePdfUpload(url);
+
+        // ユーザー操作の直後にコピーを開始する
+        const copying = writeClipboard(upload.header);
+        const config = readDriveConfig();
+        const adultReason = copyOnlyReason();
+
+        const copiedNote = ok => ok
+            ? 'PDFの題名とURLをコピーしました'
+            : 'コピーは失敗しました';
+
+        if (!config || adultReason || !/^https?:$/.test(location.protocol)) {
+
+            const ok = await copying;
+
+            const why =
+                !config
+                    ? '（Drive保存が未設定なので、PDFは保存していません）'
+                    : adultReason
+                        ? '。成人向けと判定したので、PDFはDriveに保存しません（' + adultReason + '）'
+                        : '。パソコンの中のPDFはDriveに保存できません';
+
+            showToast(copiedNote(ok) + why, !ok || Boolean(config));
+
+            return;
+        }
+
+        saving = true;
+
+        try {
+
+            showToast('PDFを読み込み中…');
+
+            const bytes = await readPdfBytes(url);
+
+            // 送る直前にサイトを確かめる。成人向けなら PDF は送らない（中の画像を見分けられないため）
+            if (await siteVerdict(location.hostname) === 'adult') {
+
+                markAdult();
+
+                const ok = await copying;
+
+                showToast(copiedNote(ok) + '。成人向けのサイトと判定したので、PDFはDriveに保存しません', true);
+
+                return;
+            }
+
+            showToast('PDF（' + formatBytes(bytes.length) + '）をDriveへ送信中…（送り終わるまでこのページを開いておいてください）');
+
+            const payload = {
+                requestId: upload.requestId,
+                capturedAt: upload.capturedAt,
+                title: toWellFormed(upload.title),
+                url,
+                markdown: toWellFormed(upload.header),
+                pdf: toBase64(bytes),
+                token: config.token
+            };
+
+            if (!isReceiverUrl(config.url) || !/^[a-f0-9]{64}$/.test(config.token || '')) {
+                throw new Error('Drive保存の設定をやり直してください');
+            }
+
+            const [copied, stored] = await Promise.allSettled([
+                copying,
+                postToReceiver(config, payload, DRIVE_PDF_TIMEOUT_MS)
+            ]);
+            const copyOk = copied.status === 'fulfilled' && copied.value;
+
+            if (stored.status === 'fulfilled' && stored.value.pdf) {
+
+                showToast(
+                    'PDF（' + formatBytes(bytes.length) + '）をDriveに保存し、' +
+                    (copyOk ? '題名とURLをコピーしました' : '題名とURLのコピーは失敗しました'),
+                    !copyOk
+                );
+
+                return;
+            }
+
+            if (stored.status === 'fulfilled') {
+
+                // PDF を知らない古い受け口は、題名だけの .md を作って ok を返す
+                throw new Error('受け口がPDFに対応していません。受け口（GAS）を更新してください');
+            }
+
+            if (stored.reason.adult) {
+                markAdult();
+            }
+
+            if (stored.reason.duplicateId) {
+                lastPdfUpload = null;
+            }
+
+            throw stored.reason;
+
+        } catch (error) {
+
+            const ok = await copying;
+
+            showToast(
+                (ok ? 'コピー済み。' : 'コピーも失敗。') +
+                'PDFは保存できませんでした: ' + (error && error.message || '不明なエラー') +
+                '（もう一度押すと送り直します）',
+                true
+            );
+
+        } finally {
+            saving = false;
+        }
     }
 
 
@@ -4272,6 +4592,12 @@
 
 
     async function copyPage() {
+
+        // PDF を開いているページでは、PDF そのものを Drive に保存する
+        if (SAVE_PDF && isPdfPage()) {
+            await savePdfPage();
+            return;
+        }
 
         // 成人向けのサイト・ページでは、Drive には文章だけ送る（未成年を示す語があればコピーだけ）
         const adultReason = copyOnlyReason();

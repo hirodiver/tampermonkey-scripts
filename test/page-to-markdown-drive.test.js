@@ -771,7 +771,7 @@ async function main() {
         createFile: blob => {
             creations++;
             let content = blob.content;
-            const file = { getId: () => String(creations), getName: () => blob.name, getUrl: () => 'https://drive.google.com/file/d/test', getBlob: () => ({ getDataAsString: () => content }), setContent: value => { content = value; } };
+            const file = { blob, getId: () => String(creations), getName: () => blob.name, getUrl: () => 'https://drive.google.com/file/d/test', getBlob: () => ({ getDataAsString: () => content }), setContent: value => { content = value; }, setDescription: value => { file.description = value; } };
             files.set(blob.name, file);
             return file;
         },
@@ -836,7 +836,7 @@ async function main() {
         }) },
         DriveApp: { getFolderById: id => { assert.equal(id, '1WFV1mV24vc2ZwXxBhS2EjhKMhgiRNVRl'); return folder; } },
         PropertiesService: { getScriptProperties: () => ({ getProperty: key => properties.get(key), setProperty: (key, value) => properties.set(key, value) }) },
-        Utilities: { getUuid: () => '12345678-1234-4234-8234-123456789abc', formatDate: () => '20260930_050000000', newBlob: (content, type, name) => ({ content, type, name }) },
+        Utilities: { getUuid: () => '12345678-1234-4234-8234-123456789abc', formatDate: () => '20260930_050000000', newBlob: (content, type, name) => ({ content, type, name }), base64Decode: text => Array.from(Buffer.from(text, 'base64'), byte => (byte << 24) >> 24) },
         ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ setMimeType: () => JSON.parse(text) }) },
         LockService: { getScriptLock: () => ({ tryLock: () => !busy, hasLock: () => !busy, releaseLock: () => { released++; } }) },
         UrlFetchApp: {
@@ -1036,6 +1036,49 @@ async function main() {
         assert.equal(r.ok, false);
         assert.match(r.message, /不正/);
         assert.equal(send({ ...input, requestId: 'f5700000-1234-4234-8234-123456789abc', textOnly: 'yes' }).ok, false);
+    });
+    // ---- PDF ----
+    const pdfText = '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj << >> endobj\n%%EOF\n';
+    const withPdf = { ...input, requestId: 'cccccccc-1234-4234-8234-123456789abc', title: '決算資料', markdown: '# 決算資料\n\n- URL: https://example.com/a.pdf\n- 種類: PDF', url: 'https://example.com/a.pdf', pdf: Buffer.from(pdfText, 'latin1').toString('base64') };
+    check('PDFは.pdfとして保存し、説明に元URLを残す', () => {
+        const before = creations;
+        const r = send(withPdf);
+        assert.equal(r.ok, true);
+        assert.equal(r.pdf, true);
+        assert.match(r.name, /_決算資料_cccccccc-1234-4234-8234-123456789abc\.pdf$/);
+        assert.equal(creations, before + 1);
+        const file = files.get(r.name);
+        assert.equal(file.blob.type, 'application/pdf');
+        assert.equal(Buffer.from(file.blob.content.map(byte => byte & 255)).toString('latin1'), pdfText);
+        assert.match(file.description, /URL: https:\/\/example\.com\/a\.pdf/);
+    });
+    check('PDFの送り直しは保存済みのファイルを返す', () => {
+        const before = creations;
+        const r = send(withPdf);
+        assert.equal(r.ok, true);
+        assert.equal(r.pdf, true);
+        assert.equal(creations, before);
+    });
+    check('PDFでない中身・壊れたbase64・文章だけや画像との組み合わせは保存しない', () => {
+        const before = creations;
+        const other = { ...withPdf, requestId: 'dddddddd-1234-4234-8234-123456789abc' };
+        assert.match(send({ ...other, pdf: Buffer.from('<html>login</html>').toString('base64') }).message, /中身がPDFではありません/);
+        for (const change of [{ pdf: '' }, { pdf: '!!!' }, { pdf: 1 }, { textOnly: true }, { images: [{ n: 1, url: 'https://img.test/a.png', alt: '' }] }]) {
+            assert.equal(send({ ...other, ...change }).ok, false);
+        }
+        assert.equal(creations, before);
+    });
+    check('成人向けのサイトのPDFは保存しない', () => {
+        const before = creations;
+        const r = send({ ...withPdf, requestId: 'eeeeeeee-1234-4234-8234-123456789abc', url: 'https://adult.test/a.pdf' });
+        assert.equal(r.ok, false);
+        assert.match(r.message, /成人向け/);
+        assert.equal(creations, before);
+    });
+    check('大きな送信はPDFのときだけ受け付ける', () => {
+        const big = 'a'.repeat(4000001);
+        assert.equal(sandbox.doPost({ postData: { contents: JSON.stringify({ ...input, title: big.slice(0, 10), pad: big }) } }).ok, false);
+        assert.equal(sandbox.doPost({ postData: { contents: 'x'.repeat(40 * 1024 * 1024) } }).message, '送信データが不正です（PDFは20MBまでです）');
     });
     check('doGet は版だけを返し、check=site で成人向けの判定の確認も返す', () => {
         assert.deepEqual(JSON.parse(JSON.stringify(sandbox.doGet({ parameter: {} }))), { ok: true, version: 'dev' });
